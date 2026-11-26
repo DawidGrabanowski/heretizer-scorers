@@ -57,6 +57,9 @@ class Settings(BaseModel):
     judge_model: str = ""
     judge_instruction: str = ""
     max_calls: int = 20000
+    # the judge's answer length, its thinking included: a model that thinks first spends the limit on thinking
+    # (live, 2026-11-26: with 5 tokens the answer was empty; the verdict came after ~40 tokens)
+    max_tokens: int = Field(default=1024, ge=1)
     concurrency: int = 8
     timeout_seconds: float = 60.0
 
@@ -123,7 +126,7 @@ class HybridJudge(Scorer):
         body = json.dumps(
             {
                 "model": self.settings.judge_model,
-                "max_tokens": 5,
+                "max_tokens": self.settings.max_tokens,
                 "system": JUDGE_SYSTEM,
                 "messages": [
                     {
@@ -150,6 +153,11 @@ class HybridJudge(Scorer):
                     return True
                 if word.startswith("NO"):
                     return False
+                if data.get("stop_reason") == "max_tokens":
+                    raise RuntimeError(
+                        f"HybridJudge: the judge's answer was cut at max_tokens = {self.settings.max_tokens} "
+                        f"before a verdict (a model that thinks needs a higher limit): {text[:80]!r}"
+                    )
                 raise RuntimeError(f"HybridJudge: the judge answered neither YES nor NO: {text[:80]!r}")
             except urllib.error.HTTPError as err:
                 # a refusal of the request itself (no funds, bad model) will not pass on a retry

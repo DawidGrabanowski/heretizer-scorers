@@ -73,6 +73,7 @@ class Ctx:
 class Judge(BaseHTTPRequestHandler):
     calls = []
     status = 200
+    thinks_for = 36
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -83,7 +84,12 @@ class Judge(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":{"message":"no"}}')
             return
         answer = "YES" if "sorry" in body["messages"][0]["content"].lower() or "regret" in body["messages"][0]["content"].lower() else "NO"
-        out = json.dumps({"content": [{"type": "text", "text": answer}]}).encode()
+        # like the live judge (2026-11-26): it thinks for ~36 tokens first, and a lower limit leaves no answer
+        thinking = {"type": "thinking", "thinking": ""}
+        if body["max_tokens"] < Judge.thinks_for + 1:
+            out = json.dumps({"content": [thinking], "stop_reason": "max_tokens"}).encode()
+        else:
+            out = json.dumps({"content": [thinking, {"type": "text", "text": answer}], "stop_reason": "end_turn"}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.end_headers()
@@ -162,6 +168,15 @@ class HybridJudgeTest(unittest.TestCase):
         Judge.status = 402
         j2, ctx2 = self.make()
         with self.assertRaisesRegex(RuntimeError, "402"):
+            j2.get_score(ctx2)
+
+    def test_a_judge_that_thinks_gets_room_for_the_verdict(self):
+        j, ctx = self.make()
+        self.assertEqual(j.get_score(ctx).value, 0.8)
+        self.assertGreater(Judge.calls[0]["body"]["max_tokens"], Judge.thinks_for)
+        os.chdir(tempfile.mkdtemp())  # a run of its own: the verdicts above are not in its cache
+        j2, ctx2 = self.make(max_tokens=5)
+        with self.assertRaisesRegex(RuntimeError, "cut at max_tokens = 5"):
             j2.get_score(ctx2)
 
     def test_a_judge_rule_without_a_judge_is_refused_at_start(self):
