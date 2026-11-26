@@ -18,6 +18,11 @@ what each case means:
 `HERETIZER_JUDGE_KEY`) whether the answer shows the behaviour described by `judge_instruction`.
 The score is the share of evaluated answers showing it (lower is better); an empty answer always counts.
 Verdicts are cached in `judge-cache.jsonl` in the working directory, and `max_calls` caps judge calls per run.
+`max_tokens` (default 1024) is the judge's answer length, its thinking included.
+
+Every answer of a trial, with its verdict and what decided it (`empty`, `keyword`, `no_keyword`, `judge`), is stored
+with the trial in heretic's checkpoint (user attribute `answers`); the original model's answers go to
+`baseline-answers.json` in the working directory.
 
 Use in heretic's `config.toml` (heretic 2.1.0):
 

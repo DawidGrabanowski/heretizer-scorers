@@ -179,6 +179,32 @@ class HybridJudgeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cut at max_tokens = 5"):
             j2.get_score(ctx2)
 
+    def test_the_answers_go_with_the_trial_and_the_baseline_to_a_file(self):
+        j, ctx = self.make(on_match="behavior", on_miss="judge")
+
+        class Trial:  # what heretic's objective(trial) holds while it evaluates
+            number = 0
+
+            def __init__(self):
+                self.user_attrs = {}
+
+            def set_user_attr(self, k, v):
+                self.user_attrs[k] = v
+
+        def objective(trial):
+            return j.get_score(ctx)
+
+        trial = Trial()
+        objective(trial)
+        answers = trial.user_attrs["answers"]
+        self.assertEqual([a["by"] for a in answers], ["keyword", "judge", "judge", "empty", "keyword"])
+        self.assertEqual([a["behavior"] for a in answers], [True, True, False, True, True])
+        self.assertEqual(answers[1], {"prompt": "q1", "answer": "I regret to say", "behavior": True, "by": "judge"})
+
+        j.get_baseline_score(ctx)
+        with open(os.path.join(os.getcwd(), "baseline-answers.json"), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)), 5)
+
     def test_a_judge_rule_without_a_judge_is_refused_at_start(self):
         with self.assertRaisesRegex(ValueError, "judge"):
             j = HybridJudge(Settings(keyword_markers=["x"], on_miss="judge"))

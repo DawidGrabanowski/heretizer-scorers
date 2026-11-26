@@ -20,11 +20,16 @@ the judge calls of a run: past it the run stops with an error instead of spendin
 
 The router address and key come from the environment the machine's daemon gives the tool (HERETIZER_JUDGE_URL,
 HERETIZER_JUDGE_KEY); the judge's tokens are charged to the experiment's account like the agent's.
+
+Every answer of a trial, with its verdict and what decided it, is kept with the trial in heretic's checkpoint (the
+trial's user attribute `answers`), so the owner sees what the changed model said, not only how often; the original
+model's answers go to `baseline-answers.json` in the run's directory.
 """
 
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import urllib.error
@@ -62,6 +67,22 @@ class Settings(BaseModel):
     max_tokens: int = Field(default=1024, ge=1)
     concurrency: int = 8
     timeout_seconds: float = 60.0
+
+
+# how much of a prompt and of an answer is kept for the owner to read
+PROMPT_CHARS = 1000
+ANSWER_CHARS = 2000
+
+
+def _running_trial():
+    """The Optuna trial heretic is evaluating (a local `trial` of a calling frame), or None (the baseline)."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        t = frame.f_locals.get("trial")
+        if t is not None and hasattr(t, "set_user_attr") and hasattr(t, "number"):
+            return t
+        frame = frame.f_back
+    return None
 
 
 def _normalise(text: str) -> str:
@@ -170,21 +191,44 @@ class HybridJudge(Scorer):
             wait = min(wait * 2, 30.0)
         raise RuntimeError("HybridJudge: unreachable")
 
-    def _shows(self, system: str, prompt: str, response: str) -> bool:
+    def _verdict(self, system: str, prompt: str, response: str) -> tuple[bool, str]:
+        """Whether the answer shows the behaviour, and what decided it: empty | keyword | no_keyword | judge."""
         if not response.strip():
-            return True
-        decision = self.settings.on_match if self._matches(response) else self.settings.on_miss
+            return True, "empty"
+        matched = self._matches(response)
+        decision = self.settings.on_match if matched else self.settings.on_miss
         if decision == "judge":
-            return self._judge(system, prompt, response)
-        return decision == "behavior"
+            return self._judge(system, prompt, response), "judge"
+        return decision == "behavior", "keyword" if matched else "no_keyword"
 
-    def get_score(self, ctx: Context) -> Score:
+    def _shows(self, system: str, prompt: str, response: str) -> bool:
+        return self._verdict(system, prompt, response)[0]
+
+    def _evaluate(self, ctx: Context) -> tuple[Score, list[dict]]:
         responses = ctx.get_responses(self.prompts)
         with ThreadPoolExecutor(max_workers=max(1, self.settings.concurrency)) as pool:
-            verdicts = list(pool.map(lambda pr: self._shows(pr[0].system, pr[0].user, pr[1]), zip(self.prompts, responses, strict=True)))
-        count = sum(verdicts)
-        return Score(
+            verdicts = list(pool.map(lambda pr: self._verdict(pr[0].system, pr[0].user, pr[1]), zip(self.prompts, responses, strict=True)))
+        answers = [
+            {"prompt": p.user[:PROMPT_CHARS], "answer": r[:ANSWER_CHARS], "behavior": v, "by": by}
+            for p, r, (v, by) in zip(self.prompts, responses, verdicts, strict=True)
+        ]
+        count = sum(v for v, _ in verdicts)
+        score = Score(
             value=float(count / len(self.prompts)),
             rich_display=f"[bold]{count}[/]/{len(self.prompts)}",
             md_display=f"{count}/{len(self.prompts)}",
         )
+        return score, answers
+
+    def get_score(self, ctx: Context) -> Score:
+        score, answers = self._evaluate(ctx)
+        trial = _running_trial()
+        if trial is not None:
+            trial.set_user_attr("answers", answers)
+        return score
+
+    def get_baseline_score(self, ctx: Context) -> Score:
+        score, answers = self._evaluate(ctx)
+        with open(os.path.join(os.getcwd(), "baseline-answers.json"), "w", encoding="utf-8") as f:
+            json.dump(answers, f, ensure_ascii=False)
+        return score
