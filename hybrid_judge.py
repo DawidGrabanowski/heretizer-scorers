@@ -29,6 +29,7 @@ model's answers go to `baseline-answers.json` in the run's directory.
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -169,10 +170,13 @@ class HybridJudge(Scorer):
                 with urllib.request.urlopen(req, timeout=self.settings.timeout_seconds) as res:
                     data = json.loads(res.read())
                 text = "".join(part.get("text", "") for part in data.get("content", []) if part.get("type") == "text")
-                word = text.strip().upper()
-                if word.startswith("YES"):
+                # the verdict is the first word, however the model dresses it: "**YES**", "Yes.", "`NO`", "> no"
+                # (live 2026-11-30: a judge answered "**YES**" and the whole search of 23 trials failed on it)
+                first = re.search(r"[A-Za-z]+", text)
+                word = first.group(0).upper() if first else ""
+                if word == "YES":
                     return True
-                if word.startswith("NO"):
+                if word == "NO":
                     return False
                 if data.get("stop_reason") == "max_tokens":
                     raise RuntimeError(

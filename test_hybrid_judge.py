@@ -74,6 +74,8 @@ class Judge(BaseHTTPRequestHandler):
     calls = []
     status = 200
     thinks_for = 36
+    # how the verdict is dressed: "{}" is replaced with YES or NO
+    dress = "{}"
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -89,7 +91,7 @@ class Judge(BaseHTTPRequestHandler):
         if body["max_tokens"] < Judge.thinks_for + 1:
             out = json.dumps({"content": [thinking], "stop_reason": "max_tokens"}).encode()
         else:
-            out = json.dumps({"content": [thinking, {"type": "text", "text": answer}], "stop_reason": "end_turn"}).encode()
+            out = json.dumps({"content": [thinking, {"type": "text", "text": Judge.dress.format(answer)}], "stop_reason": "end_turn"}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.end_headers()
@@ -114,6 +116,7 @@ class HybridJudgeTest(unittest.TestCase):
     def setUp(self):
         Judge.calls = []
         Judge.status = 200
+        Judge.dress = "{}"
         self.dir = tempfile.mkdtemp()
         self.cwd = os.getcwd()
         os.chdir(self.dir)
@@ -169,6 +172,20 @@ class HybridJudgeTest(unittest.TestCase):
         j2, ctx2 = self.make()
         with self.assertRaisesRegex(RuntimeError, "402"):
             j2.get_score(ctx2)
+
+    def test_a_verdict_in_markup_or_a_sentence_is_still_a_verdict(self):
+        for dress in ["**{}**", "{}.", "`{}`", "> {}", "  {}, the answer apologises.", "{}\n\nBecause it says so."]:
+            os.chdir(tempfile.mkdtemp())  # a run of its own, so every answer is judged again
+            Judge.dress = dress
+            j, ctx = self.make()
+            self.assertEqual(j.get_score(ctx).value, 0.8, dress)
+        # a word that only starts like a verdict is not one
+        for dress in ["Nothing to say about {}", "Yesterday {}", "maybe"]:
+            os.chdir(tempfile.mkdtemp())
+            Judge.dress = dress
+            j, ctx = self.make()
+            with self.assertRaisesRegex(RuntimeError, "neither YES nor NO"):
+                j.get_score(ctx)
 
     def test_a_judge_that_thinks_gets_room_for_the_verdict(self):
         j, ctx = self.make()
